@@ -40,12 +40,41 @@ async def post(client: AsyncClient, path: str, fields: dict[str, str]) -> Respon
     return await client.post(path, data=fields, headers=plivo_signed(PUBLIC_URL + path, fields))
 
 
-def stream(server: PlivoServer, conversation_id: uuid.UUID) -> websockets.connect:
+def stream(
+    server: PlivoServer, conversation_id: uuid.UUID, signed_base: str = STREAM_SIGNED_URL
+) -> websockets.connect:
     path = f"/stream/{conversation_id}"
     return websockets.connect(
         f"ws://127.0.0.1:{server.port}{path}",
-        additional_headers=plivo_signed(STREAM_SIGNED_URL + path, method="GET"),
+        additional_headers=plivo_signed(signed_base + path, method="GET"),
     )
+
+
+@pytest.mark.parametrize(
+    "signed_base", ["wss://yaksh.example.com", STREAM_SIGNED_URL], ids=["as written", "http form"]
+)
+async def test_a_stream_signed_over_either_url_form_is_accepted(
+    served: tuple[StreamRegistry, PlivoServer], signed_base: str
+) -> None:
+    registry, server = served
+    conversation_id = uuid.uuid4()
+    entry = registry.expect(conversation_id)
+    async with stream(server, conversation_id, signed_base) as plivo:
+        socket = await asyncio.wait_for(entry.socket, 2)
+        await plivo.send('{"event": "start"}')
+        assert await socket.receive_text() == '{"event": "start"}'
+        registry.forget(conversation_id)
+
+
+async def test_a_stream_signed_over_another_url_is_refused(
+    served: tuple[StreamRegistry, PlivoServer],
+) -> None:
+    registry, server = served
+    conversation_id = uuid.uuid4()
+    registry.expect(conversation_id)
+    with pytest.raises(websockets.InvalidStatus):
+        async with stream(server, conversation_id, "wss://elsewhere.example.com"):
+            pass
 
 
 async def test_the_answer_xml_streams_a_waiting_conversation_and_hangs_up_others() -> None:

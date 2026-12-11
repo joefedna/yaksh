@@ -249,11 +249,16 @@ def create_app(
     @app.websocket("/stream/{conversation_id}")
     async def stream(websocket: WebSocket, conversation_id: str) -> None:
         """Hand the socket to the caller that expects it and hold it open until that call ends."""
-        url = public_request_url(
-            stream_signature_base(public_url), websocket.url.path, websocket.url.query
-        )
+        # Plivo signs the stream with the <Stream> URL as written (wss://host/path), and
+        # older accounts with http:// + host + path. Either form is Plivo's signature.
+        urls = [
+            public_request_url(base, websocket.url.path, websocket.url.query)
+            for base in (stream_base(public_url), stream_signature_base(public_url))
+        ]
         token = auth_token()
-        if token is None or not is_signed(websocket.headers, token, "GET", url, {}):
+        if token is None or not any(
+            is_signed(websocket.headers, token, "GET", url, {}) for url in urls
+        ):
             log.warning("refused an unsigned stream for conversation %s", conversation_id)
             await websocket.close(code=1008)
             return
